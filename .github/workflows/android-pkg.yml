@@ -1,0 +1,67 @@
+name: wta-pkg
+
+on:
+  push:
+    paths:
+      - ".github/workflows/android-pkg.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ""
+
+      - name: SDK bits
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
+            "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> $GITHUB_ENV
+
+      - name: Build shell template
+        run: |
+          ./gradlew --no-daemon -Dkotlin.compiler.execution.strategy=in-process \
+            :shell:assembleRelease
+
+      - name: Sync shell template + build app
+        run: |
+          ./gradlew --no-daemon -Dkotlin.compiler.execution.strategy=in-process \
+            -PskipShellTemplateSync=true \
+            :app:syncShellTemplateApk \
+            :app:assembleStandardRelease
+
+      - name: Re-sign with tianm
+        run: |
+          set -e
+          BT=$ANDROID_HOME/build-tools/36.0.0
+          mkdir -p out
+          cp app/build/outputs/apk/standard/release/*.apk unsigned.apk
+          $BT/zipalign -f 4 unsigned.apk aligned.apk
+          $BT/apksigner sign --ks ci.jks \
+            --ks-pass pass:wyf071209 --ks-key-alias tianm --key-pass pass:wyf071209 \
+            --out out/webtoapp-signed.apk aligned.apk
+          $BT/apksigner verify --print-certs out/webtoapp-signed.apk
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webtoapp-tianm-signed
+          path: out/*.apk
+          retention-days: 7
